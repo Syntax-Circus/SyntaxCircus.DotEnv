@@ -105,6 +105,19 @@ public sealed class DotEnvProcessLoaderTests : IDisposable
     }
 
     [Fact]
+    public void PrefixedKeys_AreSetAsWritten_WithoutHostFiltering()
+    {
+        // Pins the README statement: this loader has no host-prefix support.
+        var key = $"OtherHost__{UniqueKey("PREFIXED")}";
+        _envVarsToClean.Add(key);
+        _tempDirectory.WriteFile(".env", $"{key}=other-host-value\n");
+
+        DotEnvProcessLoader.LoadFromRepositoryRoot(_tempDirectory.Path);
+
+        Environment.GetEnvironmentVariable(key).ShouldBe("other-host-value");
+    }
+
+    [Fact]
     public void OnlyEnvLocal_ValueApplied()
     {
         var key = UniqueKey("ONLYLOCAL");

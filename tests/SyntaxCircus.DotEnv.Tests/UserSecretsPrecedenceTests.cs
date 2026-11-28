@@ -9,8 +9,9 @@ namespace SyntaxCircus.DotEnv.Tests;
 // Pins how dotenv ranks against user secrets. WebApplication.CreateBuilder registers the
 // Development user-secrets source for the application assembly (here: this test assembly, via
 // the UserSecretsId attribute above) BEFORE dotenv is inserted, so dotenv overrides it. An
-// explicit AddUserSecrets call made AFTER AddSyntaxCircusDotEnvFiles is appended last and wins.
+// explicit AddUserSecrets call, made before or after AddSyntaxCircusDotEnvFiles, ranks above dotenv.
 // A secrets.json is written under the real user-secrets location for a test-only id, and removed on dispose.
+[Collection("UserSecretsFolder")]
 public sealed class UserSecretsPrecedenceTests : IDisposable
 {
     public const string UserSecretsId = "5d0b1b32-6f0e-4e43-9c52-syntaxcircus-dotenv-tests";
@@ -66,6 +67,20 @@ public sealed class UserSecretsPrecedenceTests : IDisposable
         builder.Configuration.AddSyntaxCircusDotEnvFiles(_tempDirectory.Path);
 
         builder.Configuration[key].ShouldBe("from-dotenv");
+    }
+
+    [Fact]
+    public void ExplicitAddUserSecretsBeforeDotEnv_WinsOverDotEnv()
+    {
+        var key = UniqueKey("EXPLICIT_SECRETS_BEFORE");
+        WriteSecrets(key, "from-user-secrets");
+        _tempDirectory.WriteFile(".env", $"{key}=from-dotenv\n");
+
+        var builder = CreateDevelopmentBuilder();
+        builder.Configuration.AddUserSecrets(UserSecretsId);
+        builder.Configuration.AddSyntaxCircusDotEnvFiles(_tempDirectory.Path);
+
+        builder.Configuration[key].ShouldBe("from-user-secrets");
     }
 
     [Fact]

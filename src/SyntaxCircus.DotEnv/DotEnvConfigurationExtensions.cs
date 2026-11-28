@@ -1,5 +1,7 @@
 using DotNetEnv;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Configuration.EnvironmentVariables;
+using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.Hosting;
 
@@ -200,6 +202,36 @@ public static class DotEnvConfigurationExtensions
             }
         }
 
-        return sources.Count;
+        // Nothing follows the last base-config source, which happens when the caller added their own
+        // source before this call. Appending here would put dotenv above the real environment
+        // variables and command-line arguments, so go before an unprefixed environment source
+        // instead (hosts prefix their early bootstrap sources). This is only a fallback: some hosts
+        // have an unprefixed source ahead of appsettings.json, and there the rule above must win.
+        // Prefer the one that follows an appsettings.json, trying the latest copy first, so dotenv keeps
+        // overriding it. A later copy with no such source after it (one the caller added) is skipped.
+        for (var index = sources.Count - 1; index >= 0; index--)
+        {
+            if (sources[index] is JsonConfigurationSource { Path: "appsettings.json" }
+                && FindUnprefixedEnvironmentSource(sources, index + 1) is var afterAppSettings and >= 0)
+            {
+                return afterAppSettings;
+            }
+        }
+
+        var firstUnprefixed = FindUnprefixedEnvironmentSource(sources, 0);
+        return firstUnprefixed < 0 ? sources.Count : firstUnprefixed;
+    }
+
+    private static int FindUnprefixedEnvironmentSource(IList<IConfigurationSource> sources, int start)
+    {
+        for (var index = start; index < sources.Count; index++)
+        {
+            if (sources[index] is EnvironmentVariablesConfigurationSource { Prefix: null or "" })
+            {
+                return index;
+            }
+        }
+
+        return -1;
     }
 }
