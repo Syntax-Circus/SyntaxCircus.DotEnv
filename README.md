@@ -17,17 +17,16 @@ if (builder.Configuration.ShouldLoadDotEnv(builder.Environment))
 {
     builder.Configuration.AddSyntaxCircusDotEnvFiles(builder.Environment.ContentRootPath);
 }
-
-builder.Configuration.AddUserSecrets<Program>(optional: true);
 ```
 
 `WebApplication.CreateBuilder()` already adds the real `AddEnvironmentVariables()`/command-line
-sources that need to outrank dotenv — don't call `AddEnvironmentVariables()` again after
-`AddSyntaxCircusDotEnvFiles`, it's redundant and gains nothing.
+sources that need to outrank dotenv. Don't call `AddEnvironmentVariables()` again: it adds a copy
+at the end of the list, which moves environment variables above command-line arguments and anything
+added earlier.
 
 The default is enabled in Development and disabled elsewhere. Set `DotEnv:Enabled` to `true` or `false` in normal host configuration to override that default.
 
-When enabled, `.env` is loaded before `.env.local`; `.env.local` overrides it. Both are below process/container environment variables and below an explicit `AddUserSecrets` call made after them (but above the user secrets the framework registers on its own in Development). Keys using `__` map to the normal `:` configuration path separator.
+When enabled, `.env` is loaded before `.env.local`; `.env.local` overrides it. Keys using `__` map to the normal `:` configuration path separator.
 
 ### Precedence, worked examples
 
@@ -38,11 +37,31 @@ From lowest to highest priority (last one wins), for the standard registration s
 3. User secrets that `WebApplication.CreateBuilder` registers automatically in Development
 4. `.env`
 5. `.env.local`
-6. Real process/container environment variables (`AddEnvironmentVariables()`)
+6. Real process/container environment variables (the host's unprefixed `AddEnvironmentVariables()` source)
 7. Command-line arguments
-8. `AddUserSecrets<T>()` called explicitly after `AddSyntaxCircusDotEnvFiles`
+8. A source you add yourself, such as a JSON file, in-memory values or user secrets
 
-Framework-added user secrets lose to dotenv; an explicit `AddUserSecrets` call after `AddSyntaxCircusDotEnvFiles` wins over everything above it.
+Item 8 ranks above dotenv, whether you add it before or after the dotenv call. It also ranks above
+the environment variables and command-line arguments, as it would without this package. There is
+one exception: see [Known limitations](#known-limitations) if you call `AddEnvironmentVariables()`
+or `AddCommandLine()` yourself before the dotenv call.
+
+> **Think before adding `AddUserSecrets<T>()`.** In Development the host already registers your
+> user secrets (item 3). Calling it yourself adds a second copy at item 8, which overrides dotenv,
+> **real environment variables and command-line arguments**.
+
+> **Prefixed host variables.** Only unprefixed environment variables rank above dotenv. A dotenv key
+> such as `urls` overrides the configuration value that came from `ASPNETCORE_URLS`, and the same
+> applies to `DOTNET_` variables. Keep host settings like these out of `.env`.
+
+### Changed in 0.1.6
+
+Before 0.1.6, adding your own source (a file, in-memory values, user secrets) to a
+`WebApplication` or `Host.CreateApplicationBuilder` builder **before** the dotenv call moved dotenv
+to the end of the list. It then overrode that source, real environment variables and command-line
+arguments. It now stays below all three. If you relied on `.env` overriding a source you add, that
+source now wins. The same applies to a hand-built builder where a file follows
+`AddEnvironmentVariables()` and no environment-variable or command-line source comes after the file.
 
 Given a key `Foo` set in some combination of these sources:
 
@@ -99,7 +118,7 @@ For hosts that set up their own environment before anything reads `IConfiguratio
 DotEnvProcessLoader.LoadFromRepositoryRoot(AppContext.BaseDirectory);
 ```
 
-This walks up to the nearest `.git` directory, then sets real process environment variables from `.env` and `.env.local` (never overwriting a variable that was already set before either file loaded; `.env.local` overrides `.env`).
+This walks up to the nearest `.git` directory, then sets real process environment variables from `.env` and `.env.local` (never overwriting a variable that was already set before either file loaded; `.env.local` overrides `.env`). It has no host-prefix support: every key is set exactly as written, including keys prefixed for another host.
 
 ### Precedence, worked examples
 
@@ -114,24 +133,41 @@ This walks up to the nearest `.git` directory, then sets real process environmen
 
 ## Known limitations
 
-`AddSyntaxCircusDotEnvFiles` decides where to insert dotenv values by scanning
-`IConfigurationBuilder.Sources`: it finds the last source that *isn't* an
-`EnvironmentVariablesConfigurationSource`/`CommandLineConfigurationSource`/`ChainedConfigurationSource`,
-and inserts right after it — landing before whichever of those three comes next. This correctly
-matches `WebApplicationBuilder`/`HostApplicationBuilder`'s default source shape, with or without
-command-line args, on current .NET.
+`AddSyntaxCircusDotEnvFiles` and `AddSyntaxCircusProjectDotEnvFiles` decide where to insert dotenv
+values by looking through `IConfigurationBuilder.Sources`:
 
-That said, it's a heuristic over an internal, unversioned detail of the Generic Host — not a
-documented contract — so it comes with real caveats:
+1. Find the last "base" source: anything that isn't an environment-variable, command-line or
+   chained source. If an environment-variable or command-line source follows it, insert before the
+   first one that does.
+2. Otherwise (usually because you added a source just before the call), insert before an
+   environment-variable source without a prefix. Looking from the latest `appsettings.json` source
+   backwards, it takes the first such source that follows one. If none does, it takes the first one
+   in the list.
+3. Otherwise, add dotenv at the end.
 
-- A future .NET release could change how many sources of each type the host adds, or their
-  order, and silently change where dotenv values land.
-- Other configuration providers added before this call in unusual positions — Azure App
-  Configuration, Key Vault, Consul, a YAML/XML/INI file loaded after `AddEnvironmentVariables()`
-  on purpose — aren't something this heuristic can reason about. It handles "some base-config
-  source, then the real environment/command-line sources" correctly regardless of the base
-  config's format; it can get confused if environment-variable/command-line sources and
-  base-config sources are deliberately interleaved in a non-default order.
+That relies on how the host builds its list, which isn't a documented contract, so it comes with
+real caveats:
+
+- A future .NET release could change the host's sources or their order, and silently change where
+  dotenv values land.
+- **Call the dotenv method before adding sources of your own.** If you add a source and *then* an
+  environment-variable or command-line source before the dotenv call, step 1 puts dotenv just before
+  that new source, and it overrides your added source. What else it overrides depends on what you
+  added:
+  - `AddEnvironmentVariables()`: command-line arguments too.
+  - `AddCommandLine(args)`: **real environment variables** too.
+  - A prefixed `AddEnvironmentVariables("MYAPP_")`: **real environment variables and command-line
+    arguments** too.
+- A builder with no environment-variable source after your files (`CreateEmptyBuilder`,
+  `DisableDefaults`, or one you assemble yourself) may place dotenv above command-line arguments.
+  If such a builder has no environment-variable source at all, but real environment values reach it
+  another way, dotenv isn't kept below them.
+- Some hosts, such as one given pre-filled configuration that already reads environment variables,
+  have an unprefixed environment source ahead of `appsettings.json`. Step 2 looks for the source
+  after `appsettings.json` by that file name. If such a host loads its settings from a differently
+  named file and you add your own source first, that file can override dotenv.
+- In a hand-built builder with `AddEnvironmentVariables()` followed by `AddJsonFile(...)` and
+  nothing else, step 2 applies, so the JSON file overrides dotenv.
 - If you're unsure for your specific host, dump the source list before and after calling
   `AddSyntaxCircusDotEnvFiles` and confirm the dotenv `MemoryConfigurationSource`(s) land where
   you expect:
